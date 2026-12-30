@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>кое-что важное</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: #000;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  #heart { position: fixed; inset: 0; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<div id="heart"><canvas id="cv"></canvas></div>
+<script>
+const tg = window.Telegram.WebApp;
+tg.ready(); tg.expand();
+tg.setHeaderColor('#000000');
+tg.setBackgroundColor('#000000');
+
+const PHRASES = [
+  "Ich liebe dich", "Ti amo", "Σ' αγαπώ", "Te amo",
+  "愛してる", "Aku cinta kamu", "Anh yêu em", "Ik hou van jou", "사랑해",
+  "მიყვარხარ", "Je t'aime", "Sana seviyorum", "Jag älskar dig",
+  "मैं तुमसे प्यार करता हूँ", "我愛你", "Я тебя люблю", "Eu te amo",
+  "我爱你", "I love you", "Kocham cię", "S'agapo", "Seni seviyorum",
+  "Я цябе кахаю", "Miluji tě", "මම ඔයාට ආදරෙයි"
+];
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+let W, H, dpr, particles = [], startTime = 0;
+
+const CONTOUR_TIME = 5200;
+const FILL_TIME    = 6500;
+const WHITE_HOLD   = 110;
+const FADE_TO_RED  = 380;
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (particles.length === 0) buildParticles();
+}
+
+// параметрическое сердце; t=0 — верхняя выемка, дальше по часовой
+function heartPoint(t) {
+  const x = 16 * Math.pow(Math.sin(t), 3);
+  const y = -(13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+  return { x, y };
+}
+
+function measure(text, fontSize) {
+  ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  return ctx.measureText(text).width;
+}
+
+// строим точную карту «внутри сердца»: полигон по параметрической кривой,
+// растеризуем на offscreen-canvas, потом проверяем пиксель
+function buildInsideMap(size, cxOff, cyOff, scaleOff) {
+  const off = document.createElement('canvas');
+  off.width = size; off.height = size;
+  const octx = off.getContext('2d');
+
+  octx.fillStyle = '#000';
+  octx.fillRect(0, 0, size, size);
+
+  octx.fillStyle = '#fff';
+  octx.beginPath();
+  for (let i = 0; i <= 720; i++) {
+    const t = (i / 720) * Math.PI * 2;
+    const p = heartPoint(t);
+    const x = cxOff + p.x * scaleOff;
+    const y = cyOff + p.y * scaleOff;
+    if (i === 0) octx.moveTo(x, y);
+    else octx.lineTo(x, y);
+  }
+  octx.closePath();
+  octx.fill();
+
+  const data = octx.getImageData(0, 0, size, size).data;
+  return (x, y) => {
+    const ix = Math.round(x), iy = Math.round(y);
+    if (ix < 0 || iy < 0 || ix >= size || iy >= size) return false;
+    return data[(iy * size + ix) * 4] > 128;
+  };
+}
+
+function buildParticles() {
+  const cx = W / 2;
+  const cy = H / 2 + H * 0.01;
+  const scale = Math.min(W, H) / 41;
+  particles = [];
+
+  const contourFont = 8.5;
+  const fillFont = 8.0;
+
+  // --- 1. ОБВОДКА ПО КОНТУРУ ПО ЧАСОВОЙ ОТ ВЕРХНЕЙ ВЫЕМКИ ---
+  const pathPx = [];
+  for (let i = 0; i <= 1200; i++) {
+    const t = (i / 1200) * Math.PI * 2;
+    const p = heartPoint(t);
+    pathPx.push({ x: cx + p.x * scale, y: cy + p.y * scale });
+  }
+
+  let acc = 0;
+  let last = pathPx[0];
+  let cIdx = 0;
+  for (let i = 1; i < pathPx.length; i++) {
+    const cur = pathPx[i];
+    acc += Math.hypot(cur.x - last.x, cur.y - last.y);
+    const phrase = PHRASES[cIdx % PHRASES.length];
+    const w = measure(phrase, contourFont);
+    const gap = w + 4;
+    if (acc >= gap) {
+      particles.push({
+        x: cur.x,
+        y: cur.y,
+        delay: (i / pathPx.length) * CONTOUR_TIME,
+        text: phrase,
+        fontSize: contourFont
+      });
+      cIdx++;
+      acc = 0;
+    }
+    last = cur;
+  }
+
+  // --- 2. ЗАПОЛНЕНИЕ СТРОКАМИ, ПО ТОЧНОЙ КАРТЕ ВНУТРИ ---
+  const isInside = buildInsideMap(1024, 512, 512, 512 / 18.5);
+  const toMapX = (px) => 512 + (px - cx) * (512 / 18.5) / scale;
+  const toMapY = (py) => 512 + (py - cy) * (512 / 18.5) / scale;
+
+  const rowStep = 10.5;
+  const yTop = cy - 17.5 * scale;
+  const yBottom = cy + 13.5 * scale;
+
+  const fillSlots = [];
+  for (let py = yTop; py <= yBottom; py += rowStep) {
+    const stepX = 1.5;
+    let runStart = null;
+
+    for (let px = cx - 18 * scale; px <= cx + 18 * scale; px += stepX) {
+      const inside = isInside(toMapX(px), toMapY(py));
+      if (inside && runStart === null) {
+        runStart = px;
+      } else if (!inside && runStart !== null) {
+        addRowSegment(fillSlots, runStart, px - stepX, py, fillFont);
+        runStart = null;
+      }
+    }
+    if (runStart !== null) {
+      addRowSegment(fillSlots, runStart, cx + 18 * scale, py, fillFont);
+    }
+  }
+
+  const n = fillSlots.length;
+  const order = Array.from({ length: n }, (_, i) => i);
+  for (let i = n - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  order.sort((ia, ib) => {
+    const ya = fillSlots[ia].y, yb = fillSlots[ib].y;
+    return (ya - yb) * 0.18 + (Math.random() - 0.5) * 55;
+  });
+
+  order.forEach((slotIdx, k) => {
+    const s = fillSlots[slotIdx];
+    const u = k / n;
+    particles.push({
+      x: s.x,
+      y: s.y,
+      delay: CONTOUR_TIME + 250 + u * FILL_TIME,
+      text: PHRASES[(k * 5 + 3) % PHRASES.length],
+      fontSize: fillFont
+    });
+  });
+
+  startTime = performance.now();
+}
+
+function addRowSegment(slots, leftPx, rightPx, py, fillFont) {
+  const l = leftPx + 9;
+  const r = rightPx - 9;
+  if (r - l < 14) return;
+  let cursorX = l;
+  while (cursorX < r) {
+    const phrase = PHRASES[(slots.length * 3 + 1) % PHRASES.length];
+    const w = measure(phrase, fillFont);
+    const centerX = cursorX + w / 2;
+    if (centerX + w / 2 > r) break;
+    slots.push({ x: centerX, y: py });
+    cursorX += w + 6;
+  }
+}
+
+function draw(now) {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, W, H);
+
+  const elapsed = now - startTime;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (const p of particles) {
+    const local = elapsed - p.delay;
+    if (local < 0) continue;
+
+    let r, g, b, a;
+    if (local < WHITE_HOLD) {
+      r = 255; g = 255; b = 255;
+      a = Math.min(1, local / 22);
+    } else if (local < WHITE_HOLD + FADE_TO_RED) {
+      const k = (local - WHITE_HOLD) / FADE_TO_RED;
+      const ease = 1 - Math.pow(1 - k, 2);
+      r = 255;
+      g = Math.round(255 * (1 - ease));
+      b = Math.round(255 * (1 - ease));
+      a = 1;
+    } else {
+      r = 255; g = 22; b = 22; a = 1;
+    }
+
+    ctx.font = `600 ${p.fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = `rgba(${r},${g},${b},${a})`;
+    ctx.fillText(p.text, p.x, p.y);
+  }
+
+  requestAnimationFrame(draw);
+}
+
+window.addEventListener('resize', resize);
+resize();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
